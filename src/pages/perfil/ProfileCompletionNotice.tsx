@@ -8,6 +8,7 @@ import { Callout } from "@/components/ui/Callout";
 import { useAuth } from "@/hooks/useAuth";
 import { designTokens } from "@/theme/theme";
 import type { MyAccountView } from "@/hooks/useMyAccount";
+import { useMyProfileFields } from "@/hooks/useMyProfileFields";
 
 const EXEMPT_ROLE = "ADMINISTRADOR";
 
@@ -28,13 +29,24 @@ export function ProfileCompletionNotice({ account }: { account: MyAccountView | 
   const [wasBlocked] = useState(() => !!user && !user.profileComplete && !user.roles.includes(EXEMPT_ROLE));
   const marked = useRef(false);
 
-  const items = account
-    ? [
-        { key: "foto", label: "Foto de perfil", done: account.hasPhoto },
-        { key: "correo", label: "Correo electrónico", done: !!account.email },
-        { key: "telefono", label: "Teléfono", done: !!account.phone },
-      ]
-    : [];
+  // Campos adicionales obligatorios (Administración → Campos de perfil): cuentan igual
+  // que foto/correo/telefono. Hasta que lleguen no se da el perfil por completo.
+  // Si no se pudieron cargar, no se deja a nadie esperando: decide el backend (si falta algo
+  // vuelve a responder 403 y la persona regresa aqui).
+  const extraQuery = useMyProfileFields().query;
+  const extraFields = extraQuery.data ?? (extraQuery.isError ? [] : undefined);
+
+  const items =
+    account && extraFields
+      ? [
+          { key: "foto", label: "Foto de perfil", done: account.hasPhoto },
+          { key: "correo", label: "Correo electrónico", done: !!account.email },
+          { key: "telefono", label: "Teléfono", done: !!account.phone },
+          ...extraFields
+            .filter((f) => f.required)
+            .map((f) => ({ key: `campo-${f.code}`, label: f.label, done: !!f.value?.trim() })),
+        ]
+      : [];
   const complete = items.length > 0 && items.every((i) => i.done);
 
   useEffect(() => {
@@ -76,9 +88,15 @@ export function ProfileCompletionNotice({ account }: { account: MyAccountView | 
 
   return (
     <Callout tone="warning" title="Completa tu perfil para continuar">
-      Para usar el sistema necesitas tener foto de perfil, correo y teléfono. Mientras falte alguno, solo puedes
-      acceder a esta pantalla.
-      <Stack component="ul" direction={{ xs: "column", sm: "row" }} gap={{ xs: 0.75, sm: 2 }} sx={{ listStyle: "none", m: 0, p: 0, mt: 1.25 }}>
+      Para usar el sistema necesitas completar estos datos. Mientras falte alguno, solo puedes acceder a esta
+      pantalla.
+      <Stack
+        component="ul"
+        direction={{ xs: "column", sm: "row" }}
+        flexWrap="wrap"
+        gap={{ xs: 0.75, sm: 2 }}
+        sx={{ listStyle: "none", m: 0, p: 0, mt: 1.25 }}
+      >
         {items.map((item) => (
           <Stack component="li" key={item.key} direction="row" alignItems="center" gap={0.75}>
             <Box

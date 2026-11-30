@@ -26,6 +26,7 @@ import { PhotoLightbox } from "@/components/PhotoLightbox";
 import { designTokens } from "@/theme/theme";
 import { myPhotoApi, useMyAccount } from "@/hooks/useMyAccount";
 import { ContactoSection } from "./ContactoSection";
+import { CamposAdicionalesSection } from "./CamposAdicionalesSection";
 import { ProfileCompletionNotice } from "./ProfileCompletionNotice";
 import { CuentaInfoSection } from "./CuentaInfoSection";
 import { getApiErrorMessage } from "@/utils/apiError";
@@ -234,6 +235,8 @@ export function PerfilPage() {
           showToast("success", "Datos de contacto actualizados.");
         }}
       />
+
+      <CamposAdicionalesSection onSaved={() => showToast("success", "Datos adicionales actualizados.")} />
 
       <CuentaInfoSection profile={account} loading={accountQuery.isLoading} isTemporary={isTemporary} />
 

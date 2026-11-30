@@ -18,6 +18,7 @@ const LABELS: Record<string, string> = {
   "partidos-politicos": "Partidos políticos",
   categorias: "Categorías",
   "tipos-incidente": "Tipos de incidente",
+  "campos-perfil": "Campos de perfil",
   usuarios: "Usuarios",
   roles: "Roles y permisos",
   auditoria: "Auditoría",

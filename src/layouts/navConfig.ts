@@ -19,6 +19,7 @@ import PersonPinCircleIcon from "@mui/icons-material/PersonPinCircleOutlined";
 import ApartmentIcon from "@mui/icons-material/ApartmentOutlined";
 import CalendarMonthIcon from "@mui/icons-material/CalendarMonthOutlined";
 import ExtensionIcon from "@mui/icons-material/ExtensionOutlined";
+import AssignmentIndIcon from "@mui/icons-material/AssignmentIndOutlined";
 import FlagIcon from "@mui/icons-material/FlagOutlined";
 import SchoolIcon from "@mui/icons-material/SchoolOutlined";
 import SupervisorAccountIcon from "@mui/icons-material/SupervisorAccountOutlined";
@@ -105,6 +106,12 @@ export const NAV_ITEMS: NavItem[] = [
         label: "Usuarios",
         path: "/administracion/usuarios",
         icon: GroupIcon,
+        allowedRoles: ["ADMINISTRADOR"],
+      },
+      {
+        label: "Campos de perfil",
+        path: "/administracion/campos-perfil",
+        icon: AssignmentIndIcon,
         allowedRoles: ["ADMINISTRADOR"],
       },
       {

@@ -4,6 +4,7 @@ import { Chip } from "@mui/material";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import dayjs from "dayjs";
 import { userApi } from "@/api/userApi";
+import { formatProfileFieldValue, profileFieldApi } from "@/api/profileFieldApi";
 import { getApiErrorMessage } from "@/utils/apiError";
 import { ProfileDrawer } from "@/components/ProfileDrawer";
 import type { ProfileSection } from "@/components/ProfileDrawer";
@@ -35,6 +36,21 @@ export function UsuarioPerfilDrawer({ user, onClose, onEdit }: UsuarioPerfilDraw
   const data = detailQuery.data ?? target;
   const isDigitador = !!data?.roles.includes(DIGITADOR_ROLE_NAME);
 
+  // Campos adicionales del perfil (Administración → Campos de perfil) que aplican a permanentes.
+  const extraQuery = useQuery({
+    queryKey: ["campos-perfil", "usuario", target?.id],
+    queryFn: () => profileFieldApi.getForUser(target!.id),
+    enabled: !!user,
+  });
+  const extraSections: ProfileSection[] = extraQuery.data?.length
+    ? [
+        {
+          title: "Datos adicionales",
+          fields: extraQuery.data.map((f) => ({ label: f.label, value: formatProfileFieldValue(f) })),
+        },
+      ]
+    : [];
+
   const sections: ProfileSection[] = data
     ? [
         {
@@ -63,6 +79,7 @@ export function UsuarioPerfilDrawer({ user, onClose, onEdit }: UsuarioPerfilDraw
             { label: "Roles", value: data.roles.join(", ") || null },
           ],
         },
+        ...extraSections,
         ...(isDigitador
           ? [
               {

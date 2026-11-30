@@ -26,6 +26,7 @@ import {
   PartidosPoliticosPage,
   CategoriasPage,
   TiposIncidentePage,
+  CamposPerfilPage,
   UsuariosPage,
   RolesPage,
   AuditoriaPage,
@@ -131,6 +132,7 @@ export function AppRouter() {
             {/* Administracion: solo administrador */}
             <Route element={<ProtectedRoute allowedRoles={ADMIN_ONLY} />}>
               <Route path="/administracion/usuarios" element={<UsuariosPage />} />
+              <Route path="/administracion/campos-perfil" element={<CamposPerfilPage />} />
               <Route path="/administracion/roles" element={<RolesPage />} />
               <Route path="/administracion/auditoria" element={<AuditoriaPage />} />
               <Route path="/administracion/modulos" element={<ModulosPage />} />

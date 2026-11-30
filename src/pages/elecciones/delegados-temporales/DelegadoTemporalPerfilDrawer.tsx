@@ -4,6 +4,7 @@ import { Chip } from "@mui/material";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import dayjs from "dayjs";
 import { temporaryDelegateApi } from "@/api/electoralApi";
+import { formatProfileFieldValue, profileFieldApi } from "@/api/profileFieldApi";
 import { getApiErrorMessage } from "@/utils/apiError";
 import { ProfileDrawer } from "@/components/ProfileDrawer";
 import type { ProfileSection } from "@/components/ProfileDrawer";
@@ -32,6 +33,21 @@ export function DelegadoTemporalPerfilDrawer({ delegado, onClose, onEdit }: Dele
 
   const data = detailQuery.data ?? target;
 
+  // Campos adicionales del perfil (Administración → Campos de perfil) que aplican a temporales.
+  const extraQuery = useQuery({
+    queryKey: ["campos-perfil", "delegado-temporal", target?.id],
+    queryFn: () => profileFieldApi.getForTemporaryDelegate(target!.id),
+    enabled: !!delegado,
+  });
+  const extraSections: ProfileSection[] = extraQuery.data?.length
+    ? [
+        {
+          title: "Datos adicionales",
+          fields: extraQuery.data.map((f) => ({ label: f.label, value: formatProfileFieldValue(f) })),
+        },
+      ]
+    : [];
+
   const sections: ProfileSection[] = data
     ? [
         {
@@ -59,6 +75,7 @@ export function DelegadoTemporalPerfilDrawer({ delegado, onClose, onEdit }: Dele
             { label: "Usuario", value: data.username },
           ],
         },
+        ...extraSections,
         {
           title: "Asignación",
           fields: [
