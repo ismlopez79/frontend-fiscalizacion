@@ -34,12 +34,14 @@ import type {
 
 /**
  * Cuerpo del PUT con los datos actuales de la actividad (para cancelar o
- * reactivar sin tocar nada mas). Reenvia el tope propio de fotos: si se
- * mandara null, el backend lo devolveria al valor por defecto.
+ * reactivar sin tocar nada mas). Reenvia la hora y el tope propio de fotos:
+ * si se mandaran null, el backend borraria la hora y devolveria el tope al
+ * valor por defecto.
  */
 export function activityToUpdateBody(a: ActivityDto, active: boolean = a.active): UpdateActivityRequest {
   return {
     activityDate: a.activityDate,
+    startTime: a.startTime ?? null,
     districtId: a.districtId,
     placeName: a.placeName,
     address: a.address,

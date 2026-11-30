@@ -178,6 +178,8 @@ export interface ActivityDto {
   phaseName: string;
   formTemplateCode: string;
   activityDate: string;
+  /** Hora de inicio "HH:mm" (opcional). Define el orden de trabajo del delegado dentro del dia. */
+  startTime: string | null;
   departmentId: number;
   departmentName: string;
   municipalityId: number;
@@ -206,6 +208,15 @@ export interface ActivityDto {
    * delegados: false = no se corrige, cancela/reactiva ni se toca el equipo.
    */
   editable: boolean;
+  /**
+   * Solo para el delegado asignado (GET /actividades/mias y /actividades/{id}):
+   * true = antes debe enviar el informe de una actividad anterior del mismo dia.
+   * Abrir, guardar, enviar o subir fotos responde 409 mientras siga trabada.
+   * En el listado del admin siempre llega false.
+   */
+  locked: boolean;
+  /** Por que esta trabada (texto del backend, para mostrar tal cual). null si no lo esta. */
+  lockedReason: string | null;
   delegates: ActivityDelegateDto[];
   createdAt: string;
   updatedAt: string;
@@ -224,6 +235,8 @@ export interface ActivityFilters {
 export interface CreateActivityRequest {
   phaseId: number;
   activityDate: string;
+  /** "HH:mm" o null (sin hora: va al final del dia). */
+  startTime: string | null;
   districtId: number;
   placeName: string;
   address: string | null;
@@ -240,6 +253,8 @@ export interface CreateActivityRequest {
 /** Igual que el POST pero sin fase ni delegados, y con active (false = cancelar). */
 export interface UpdateActivityRequest {
   activityDate: string;
+  /** Es PUT: null (o no enviarlo) borra la hora. Reenviar la actual para conservarla. */
+  startTime: string | null;
   districtId: number;
   placeName: string;
   address: string | null;
@@ -257,23 +272,30 @@ export interface UpdateActivityRequest {
 /** Limite que acepta el backend para maxPhotos de una actividad. */
 export const MAX_PHOTOS_LIMIT = 50;
 
+/** Una actividad del delegado en esa fecha (para el aviso "Ya tiene: 08:00 ..."). */
+export interface DelegateDayActivity {
+  activityId: number;
+  phaseName: string;
+  placeName: string;
+  districtName: string;
+  startTime: string | null;
+}
+
 /**
- * Un delegado no puede estar en dos actividades activas el mismo dia (sea
- * cual sea la fase): el backend responde 409 al crear, agregar, cambiar la
- * fecha o reactivar. Esta ruta dice de antemano quien esta libre esa fecha.
+ * Un delegado puede tener varias actividades el mismo dia (las trabaja en
+ * orden de hora). Esta ruta solo avisa que ese dia ya tiene otras; ya no
+ * impide asignarlo.
  */
 export interface DelegateAvailabilityDto {
   delegateType: ActivityDelegateType;
   delegateId: number;
   fullName: string;
+  /** false = ese dia ya tiene actividades. NO quiere decir que no se pueda asignar. */
   available: boolean;
-  /** Donde esta ocupado ese dia (null si esta libre). */
-  busyIn: {
-    activityId: number;
-    phaseName: string;
-    placeName: string;
-    districtName: string;
-  } | null;
+  /** La primera actividad que tiene ese dia (null si no tiene). Usar sameDayActivities. */
+  busyIn: DelegateDayActivity | null;
+  /** Todas sus actividades de ese dia, en orden de trabajo. */
+  sameDayActivities?: DelegateDayActivity[];
 }
 
 /** Exactamente uno de los dos. */

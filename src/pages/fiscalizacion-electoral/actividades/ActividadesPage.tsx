@@ -25,7 +25,7 @@ import { designTokens } from "@/theme/theme";
 import { ELECTION_TYPE_LABELS } from "@/types/fiscalizacionFases";
 import type { ActivityDto } from "@/types/fiscalizacionFases";
 import { TerritorioFields } from "../components/TerritorioFields";
-import { ActivityStateChip, DelegateStack, districtLine, feRoutes } from "../fiscalizacionFasesUi";
+import { ActivityStateChip, DelegateStack, districtLine, feRoutes, shortTime } from "../fiscalizacionFasesUi";
 import { ActividadFormDialog } from "./ActividadFormDialog";
 
 function lockedHint(a: ActivityDto) {
@@ -120,9 +120,16 @@ export function ActividadesPage() {
         headerName: "Fecha",
         width: 118,
         renderCell: (p) => (
-          <Typography variant="body2" sx={{ color: "text.primary", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-            {formatDate(p.row.activityDate)}
-          </Typography>
+          <Box sx={{ py: 1, fontVariantNumeric: "tabular-nums" }}>
+            <Typography variant="body2" sx={{ color: "text.primary", fontWeight: 600 }}>
+              {formatDate(p.row.activityDate)}
+            </Typography>
+            {p.row.startTime && (
+              <Typography variant="caption" component="div">
+                {shortTime(p.row.startTime)}
+              </Typography>
+            )}
+          </Box>
         ),
       },
       {

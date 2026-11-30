@@ -28,14 +28,70 @@ export interface AutosaveConflict {
  *  - 409 FORM_ALREADY_SUBMITTED = otro delegado ya lo envio: igual, se
  *    detiene y se recarga (queda de solo lectura).
  * Un error de red si se reintenta solo (no pisa a nadie: la version no cambio).
+ *
+ * Lo que la persona escribe nunca se reemplaza en silencio:
+ *  - sync() solo aplica datos del servidor si no hay nada escrito sin
+ *    confirmar (p. ej. una recarga en segundo plano que llega tarde);
+ *  - ante un 409 por edicion simultanea se guardan los campos que cambio
+ *    (unsavedEdits) para que decida si los recupera sobre la version nueva.
  */
+/** Campos cuyo valor local difiere del ultimo confirmado por el servidor. */
+function diffAnswers(local: Answers, base: Answers): Answers {
+  const out: Answers = {};
+  for (const key of Object.keys(local)) {
+    if (JSON.stringify(local[key] ?? null) !== JSON.stringify(base[key] ?? null)) out[key] = local[key];
+  }
+  return out;
+}
+
+/**
+ * Copia en el dispositivo de lo que no se pudo guardar (p. ej. la actividad
+ * quedo trabada a mitad de escritura). Sobrevive a recargar o cerrar la
+ * pantalla hasta que la persona lo recupere o lo descarte.
+ */
+const pendingKey = (activityId: number) => `jve:informe-pendiente:${activityId}`;
+
+function readPending(activityId: number): Answers | null {
+  try {
+    const raw = window.localStorage.getItem(pendingKey(activityId));
+    const parsed = raw ? (JSON.parse(raw) as Answers) : null;
+    return parsed && typeof parsed === "object" && Object.keys(parsed).length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePending(activityId: number, edits: Answers | null) {
+  try {
+    if (edits && Object.keys(edits).length > 0) window.localStorage.setItem(pendingKey(activityId), JSON.stringify(edits));
+    else window.localStorage.removeItem(pendingKey(activityId));
+  } catch {
+    // Sin almacenamiento (modo privado, cuota): queda solo en memoria mientras la pantalla siga abierta.
+  }
+}
+
 export function useActivityFormAutosave(activityId: number) {
   const [answers, setAnswers] = useState<Answers>({});
+  /**
+   * Lo que la persona escribio y no se pudo guardar por un 409 (otro delegado
+   * guardo antes, la actividad quedo trabada, se cancelo...). Tambien se copia
+   * al dispositivo para que no se pierda si sale de la pantalla.
+   */
+  const [unsavedEdits, setUnsavedEditsState] = useState<Answers | null>(() => readPending(activityId));
+  const setUnsavedEdits = useCallback(
+    (edits: Answers | null) => {
+      setUnsavedEditsState(edits);
+      writePending(activityId, edits);
+    },
+    [activityId]
+  );
   const [state, setState] = useState<AutosaveState>("idle");
   const [conflict, setConflict] = useState<AutosaveConflict | null>(null);
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
 
   const answersRef = useRef<Answers>({});
+  /** Respuestas que el servidor tiene confirmadas (las cargadas o las del ultimo guardado exitoso). */
+  const serverAnswersRef = useRef<Answers>({});
   const versionRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
   const conflictRef = useRef(false);
@@ -56,10 +112,26 @@ export function useActivityFormAutosave(activityId: number) {
     conflictRef.current = false;
     versionRef.current = form.version;
     answersRef.current = form.answers ?? {};
+    serverAnswersRef.current = answersRef.current;
     setAnswers(form.answers ?? {});
     setConflict(null);
     setState("idle");
   }, []);
+
+  /**
+   * Datos del servidor que llegan por su cuenta (primera carga o recarga en
+   * segundo plano). Si ya hay algo escrito sin confirmar, se ignoran: pisarian
+   * lo que la persona esta escribiendo. Si el servidor tiene una version mas
+   * nueva, el proximo guardado dara 409 y se maneja como conflicto.
+   */
+  const sync = useCallback(
+    (form: ActivityFormDto) => {
+      const hasLocalChanges = dirtyRef.current || !!inFlightRef.current || answersRef.current !== serverAnswersRef.current;
+      if (versionRef.current !== null && hasLocalChanges) return;
+      reset(form);
+    },
+    [reset]
+  );
 
   const flush = useCallback(async (): Promise<void> => {
     if (conflictRef.current || versionRef.current === null) return;
@@ -76,6 +148,7 @@ export function useActivityFormAutosave(activityId: number) {
       try {
         const res = await activityFormApi.autoguardar(activityId, versionRef.current!, snapshot);
         versionRef.current = res.version;
+        serverAnswersRef.current = snapshot;
         setLastSavedAt(new Date());
         setState(dirtyRef.current ? "saving" : "saved");
       } catch (error) {
@@ -83,6 +156,12 @@ export function useActivityFormAutosave(activityId: number) {
           conflictRef.current = true;
           clearTimer();
           const code = getApiErrorCode(error);
+          // Ya enviado: no hay donde recuperarlo. Cualquier otro 409 (edicion simultanea,
+          // actividad trabada o cancelada) conserva lo escrito para recuperarlo despues.
+          if (code !== "FORM_ALREADY_SUBMITTED") {
+            const edits = diffAnswers(answersRef.current, serverAnswersRef.current);
+            if (Object.keys(edits).length > 0) setUnsavedEdits({ ...(readPending(activityId) ?? {}), ...edits });
+          }
           // El message del backend ya viene listo para mostrar (dice que paso y, si lo enviaron, quien y cuando).
           const message = getApiErrorMessage(
             error,
@@ -111,7 +190,7 @@ export function useActivityFormAutosave(activityId: number) {
     if (dirtyRef.current && !conflictRef.current && !timerRef.current) {
       await flush();
     }
-  }, [activityId]);
+  }, [activityId, setUnsavedEdits]);
 
   const setAnswer = useCallback(
     (key: string, value: AnswerValue) => {
@@ -135,6 +214,15 @@ export function useActivityFormAutosave(activityId: number) {
     },
     [flush]
   );
+
+  /** Pone lo que no se pudo guardar sobre la version recargada y lo guarda. */
+  const restoreUnsavedEdits = useCallback(() => {
+    if (!unsavedEdits || conflictRef.current) return;
+    for (const [key, value] of Object.entries(unsavedEdits)) setAnswer(key, value);
+    setUnsavedEdits(null);
+  }, [unsavedEdits, setAnswer, setUnsavedEdits]);
+
+  const discardUnsavedEdits = useCallback(() => setUnsavedEdits(null), [setUnsavedEdits]);
 
   /**
    * Guarda YA lo pendiente y espera a que termine (antes de enviar).
@@ -165,5 +253,17 @@ export function useActivityFormAutosave(activityId: number) {
     };
   }, [flush]);
 
-  return { answers, setAnswer, state, conflict, lastSavedAt, reset, saveNow };
+  return {
+    answers,
+    setAnswer,
+    state,
+    conflict,
+    lastSavedAt,
+    reset,
+    sync,
+    saveNow,
+    unsavedEdits,
+    restoreUnsavedEdits,
+    discardUnsavedEdits,
+  };
 }

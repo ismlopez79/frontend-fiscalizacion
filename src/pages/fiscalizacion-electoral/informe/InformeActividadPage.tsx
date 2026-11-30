@@ -49,6 +49,7 @@ const EDIT_CONFLICT_SAVE_BODY =
   "Cargamos la versión más reciente del informe. Revisa lo que cambió y vuelve a escribir tus últimos cambios si hace falta.";
 const EDIT_CONFLICT_SUBMIT_BODY = "No se envió. Ya cargamos la versión más reciente: revísala y vuelve a pulsar «Enviar informe».";
 const ALREADY_SUBMITTED_BODY = "Cargamos el informe enviado. Ya no se puede editar mientras se revisa.";
+const RULE_SAVE_BODY = "Dejamos de guardar automáticamente y cargamos lo último guardado. Lo que escribiste después quedó guardado en este dispositivo.";
 
 /** Quita el parentesis final ("(Nombre del coordinador(a))"): el campo ya muestra su etiqueta. */
 function stripTrailingLabel(text: string): string {
@@ -121,6 +122,11 @@ function labelForKey(template: FormTemplateDto, key: string): string {
   return key;
 }
 
+function pendingCountLabel(edits: Answers): string {
+  const n = Object.keys(edits).length;
+  return n === 1 ? "1 campo" : `${n} campos`;
+}
+
 export function InformeActividadPage() {
   const { id } = useParams();
   const activityId = Number(id);
@@ -141,21 +147,28 @@ export function InformeActividadPage() {
     queryKey: ["actividades", activityId],
     queryFn: () => activityApi.getActividad(activityId),
     enabled: Number.isFinite(activityId),
+    // Trabada: un compañero puede enviar la anterior en cualquier momento; al volver a la pestaña se revisa.
+    refetchOnWindowFocus: (q) => (q.state.data?.locked ? "always" : false),
   });
 
-  // Sin recargas automaticas: una recarga en segundo plano pisaria lo que la persona esta escribiendo.
+  // Sin recargas automaticas por foco/red. Al abrir si se pide fresco (la pantalla "Mis actividades"
+  // deja en cache la misma consulta): lo que llegue tarde pasa por autosave.sync, que no pisa lo escrito.
   const formQueryKey = ["actividades", activityId, "formulario"];
   const formQuery = useQuery({
     queryKey: formQueryKey,
     queryFn: () => activityFormApi.getFormulario(activityId),
     enabled: Number.isFinite(activityId),
+    staleTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
 
   const form = formQuery.data ?? null;
   const template = form?.template ?? null;
-  const editMode = !!form && form.editable && canFill;
+  // Trabada: el delegado tiene antes otra actividad del dia cuyo informe no ha enviado
+  // (el backend responde 409 a abrir, guardar, enviar y fotos). Se ve, pero no se llena.
+  const locked = !!activityQuery.data?.locked;
+  const editMode = !!form && form.editable && canFill && !locked;
 
   const needsParties = useMemo(
     () => !!template?.sections.some((s) => s.items.some((it) => it.components.some((c) => c.type === "CONTEO_POR_PARTIDO"))),
@@ -175,11 +188,12 @@ export function InformeActividadPage() {
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
 
   const autosave = useActivityFormAutosave(activityId);
-  const { reset } = autosave;
+  const { reset, sync } = autosave;
 
+  // sync y no reset: si la persona ya escribio algo, una carga que llega tarde no lo borra.
   useEffect(() => {
-    if (form) reset(form);
-  }, [form, reset]);
+    if (form) sync(form);
+  }, [form, sync]);
 
   // 403: el delegado no esta asignado a esta actividad.
   const forbidden = [activityQuery.error, formQuery.error].some(
@@ -244,6 +258,8 @@ export function InformeActividadPage() {
         if (r.data) reset(r.data);
       });
       void queryClient.invalidateQueries({ queryKey: formPhotosKey(activityId), exact: true });
+      // Un 409 tambien puede ser porque la actividad quedo trabada (locked): se recarga la actividad.
+      void queryClient.invalidateQueries({ queryKey: ["actividades", activityId], exact: true });
       queryClient.invalidateQueries({ queryKey: ["formularios-actividad"] });
       queryClient.invalidateQueries({ queryKey: ["actividades", "mias"] });
     },
@@ -257,7 +273,9 @@ export function InformeActividadPage() {
     body:
       code === "FORM_ALREADY_SUBMITTED"
         ? ALREADY_SUBMITTED_BODY
-        : context === "submit"
+        : code !== "FORM_EDIT_CONFLICT" && context === "save"
+          ? RULE_SAVE_BODY
+          : context === "submit"
           ? EDIT_CONFLICT_SUBMIT_BODY
           : EDIT_CONFLICT_SAVE_BODY,
   });
@@ -308,6 +326,11 @@ export function InformeActividadPage() {
         reloadAfterConflict(noticeFor(code, getApiErrorMessage(error, fallback), "submit"));
         window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
         return;
+      }
+      // Otros 409 (actividad trabada o cancelada, faltan fotos...): se recarga la actividad y
+      // la pantalla decide por locked/active, nunca por el texto del mensaje.
+      if (error instanceof AxiosError && error.response?.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ["actividades", activityId], exact: true });
       }
       if (code === "FORM_VALIDATION_FAILED" || code === "VALIDATION_ERROR") {
         const details = error instanceof AxiosError ? (error.response?.data?.details as string[] | undefined) : undefined;
@@ -508,18 +531,89 @@ export function InformeActividadPage() {
           tone="warning"
           title={conflictNotice?.title ?? ""}
           action={
-            <IconButton size="small" aria-label="Cerrar aviso" onClick={() => setConflictNotice(null)} sx={{ mt: -0.5, mr: -0.75 }}>
+            <IconButton
+              size="small"
+              aria-label="Cerrar aviso"
+              onClick={() => {
+                setConflictNotice(null);
+                // Trabada (o sin poder editar): lo escrito se conserva para recuperarlo cuando se habilite.
+                if (editMode) autosave.discardUnsavedEdits();
+              }}
+              sx={{ mt: -0.5, mr: -0.75 }}
+            >
               <CloseIcon fontSize="small" />
             </IconButton>
           }
         >
-          {conflictNotice?.body}
+          {autosave.unsavedEdits && editMode ? (
+            <>
+              Cargamos la versión más reciente del informe. Lo que escribiste en{" "}
+              {Object.keys(autosave.unsavedEdits).length === 1 ? "1 campo" : `${Object.keys(autosave.unsavedEdits).length} campos`} no
+              se perdió: puedes recuperarlo (reemplaza lo que el otro delegado puso en esos campos) o quedarte con la versión nueva.
+              <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 1.25 }}>
+                <Button
+                  size="small"
+                  variant="contained"
+                  // Hasta que termine de cargar la version nueva no se puede escribir encima.
+                  disabled={!!autosave.conflict}
+                  onClick={() => {
+                    autosave.restoreUnsavedEdits();
+                    setConflictNotice(null);
+                  }}
+                >
+                  Recuperar lo que escribí
+                </Button>
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={() => {
+                    autosave.discardUnsavedEdits();
+                    setConflictNotice(null);
+                  }}
+                >
+                  Usar la versión nueva
+                </Button>
+              </Stack>
+            </>
+          ) : (
+            conflictNotice?.body
+          )}
         </Callout>
       </Collapse>
+
+      {/* Lo que no se pudo guardar antes (quedo en este dispositivo): se ofrece al volver a la pantalla. */}
+      {!conflictNotice && autosave.unsavedEdits && form && (
+        <Callout tone={editMode ? "info" : "warning"} title={editMode ? "Tienes cambios sin guardar" : "Cambios sin guardar en este dispositivo"}>
+          {editMode
+            ? `Lo que escribiste en ${pendingCountLabel(autosave.unsavedEdits)} no llegó a guardarse. Puedes recuperarlo sobre el informe actual (reemplaza lo que haya en esos campos) o descartarlo.`
+            : locked
+              ? `Lo que escribiste en ${pendingCountLabel(autosave.unsavedEdits)} no llegó a guardarse, pero sigue en este dispositivo. Podrás recuperarlo cuando se habilite esta actividad.`
+              : `Lo que escribiste en ${pendingCountLabel(autosave.unsavedEdits)} no llegó a guardarse y el informe ya no se puede editar.`}
+          {(editMode || !locked) && (
+            <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 1.25 }}>
+              {editMode && (
+                <Button size="small" variant="contained" disabled={!!autosave.conflict} onClick={() => autosave.restoreUnsavedEdits()}>
+                  Recuperar lo que escribí
+                </Button>
+              )}
+              <Button size="small" color="inherit" onClick={() => autosave.discardUnsavedEdits()}>
+                Descartar
+              </Button>
+            </Stack>
+          )}
+        </Callout>
+      )}
 
       {!activity.active && (
         <Callout tone="warning" title="Actividad cancelada">
           Esta actividad fue cancelada por la administración.
+        </Callout>
+      )}
+
+      {locked && activity.active && (
+        <Callout tone="warning" title="Esta actividad todavía no está habilitada">
+          {activity.lockedReason ?? "Primero envía el informe de tu actividad anterior de ese día; después se habilita esta."}
+          {form && " Lo que ya estaba guardado no se pierde."}
         </Callout>
       )}
 
@@ -585,11 +679,13 @@ export function InformeActividadPage() {
               El informe todavía no se inició
             </Typography>
             <Typography variant="body2">
-              {canFill
+              {canFill && locked
+                ? "Podrás iniciarlo cuando envíes el informe de tu actividad anterior de ese día."
+                : canFill
                 ? "Es un solo informe para todo el equipo: cualquiera de los delegados lo llena y lo envía, y en él figuran todos."
                 : "Aparecerá aquí cuando uno de los delegados lo abra."}
             </Typography>
-            {canFill && activity.active && (
+            {canFill && activity.active && !locked && (
               <Button
                 variant="contained"
                 size="large"

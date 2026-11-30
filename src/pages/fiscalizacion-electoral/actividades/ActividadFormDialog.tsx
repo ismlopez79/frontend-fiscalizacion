@@ -21,11 +21,11 @@ import {
 import { activityApi } from "@/api/fiscalizacionFasesApi";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { getApiErrorMessage } from "@/utils/apiError";
-import { designTokens } from "@/theme/theme";
 import type { ElectoralPeriodDto } from "@/types/electoral";
 import { ELECTION_TYPES, ELECTION_TYPE_LABELS, MAX_PHOTOS_LIMIT } from "@/types/fiscalizacionFases";
-import type { ActivityDelegateType, ActivityDto, ElectionType, PhaseDto } from "@/types/fiscalizacionFases";
+import type { ActivityDelegateType, ActivityDto, DelegateAvailabilityDto, ElectionType, PhaseDto } from "@/types/fiscalizacionFases";
 import { TerritorioFields } from "../components/TerritorioFields";
+import { shortTime } from "../fiscalizacionFasesUi";
 import { DelegateMultiPicker, busyText, delegateKey, useDelegadosDisponibles } from "../components/DelegatePicker";
 
 const MAX_DELEGATES = 30;
@@ -33,6 +33,8 @@ const MAX_DELEGATES = 30;
 const schema = z.object({
   phaseId: z.number().min(1, "Elige la fase"),
   activityDate: z.string().min(1, "La fecha es obligatoria"),
+  /** "HH:mm" o vacio (sin hora: va al final del dia del delegado). */
+  startTime: z.string().refine((v) => v === "" || /^([01]\d|2[0-3]):[0-5]\d$/.test(v), "Escribe la hora como HH:mm"),
   departmentId: z.number().nullable(),
   districtId: z.number({ invalid_type_error: "Elige el distrito" }).nullable().refine((v) => !!v, "Elige el distrito"),
   placeName: z.string().trim().min(1, "Escribe el lugar").max(200, "Máximo 200 caracteres"),
@@ -66,6 +68,7 @@ function emptyValues(phases: PhaseDto[]): FormValues {
   return {
     phaseId: phases.length === 1 ? phases[0].id : 0,
     activityDate: "",
+    startTime: "",
     departmentId: null,
     districtId: null,
     placeName: "",
@@ -104,6 +107,7 @@ export function ActividadFormDialog({ open, activity, period, phases, onClose, o
         ? {
             phaseId: activity.phaseId,
             activityDate: activity.activityDate,
+            startTime: shortTime(activity.startTime) ?? "",
             departmentId: activity.departmentId,
             districtId: activity.districtId,
             placeName: activity.placeName,
@@ -129,8 +133,8 @@ export function ActividadFormDialog({ open, activity, period, phases, onClose, o
     if (!needsElectionType) setValue("electionType", null);
   }, [needsElectionType, setValue]);
 
-  // Disponibilidad del equipo en la fecha elegida: un delegado no puede estar
-  // en dos actividades activas el mismo dia (409 del backend si se intenta).
+  // Agenda del equipo en la fecha elegida: un delegado puede tener varias
+  // actividades el mismo dia (las trabaja en orden de hora); solo se avisa.
   const activityDate = useWatch({ control, name: "activityDate" });
   const disponibilidad = useDelegadosDisponibles(open ? period?.id : null, activityDate || null);
   const availability = disponibilidad.data ?? [];
@@ -154,32 +158,18 @@ export function ActividadFormDialog({ open, activity, period, phases, onClose, o
     value: selectedKeys.filter((k) => k.startsWith(`${type}:`)),
     onChange: (keys: string[]) => {
       setSelected([...selectedKeys.filter((k) => !k.startsWith(`${type}:`)), ...keys]);
-      setDroppedNames([]);
     },
   });
 
-  // Al cambiar la fecha, quien ya estaba elegido pero esta ocupado ese dia sale de la lista (y se avisa).
-  const [droppedNames, setDroppedNames] = useState<string[]>([]);
-  useEffect(() => {
-    if (isEdit || !disponibilidad.data) return;
-    const busy = disponibilidad.data.filter((d) => !d.available && selectedKeys.includes(delegateKey(d)));
-    if (busy.length === 0) return;
-    const busyKeys = new Set(busy.map(delegateKey));
-    setSelected(selectedKeys.filter((k) => !busyKeys.has(k)));
-    setDroppedNames(busy.map((d) => d.fullName));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [disponibilidad.data, isEdit]);
-  useEffect(() => {
-    if (!open) setDroppedNames([]);
-  }, [open]);
+  // Elegidos que ese dia ya tienen otras actividades: se asignan igual, solo se avisa el orden.
+  const selectedWithOthers = !isEdit ? availability.filter((d) => selectedKeys.includes(delegateKey(d)) && busyText(d)) : [];
 
-  // Al corregir la fecha: el equipo actual puede chocar con otra actividad del dia nuevo.
-  const teamConflicts =
+  // Al corregir la fecha: el equipo actual puede tener otras actividades el dia nuevo (solo aviso).
+  const teamOthers =
     isEdit && activity && activityDate && activityDate !== activity.activityDate
       ? availability.filter(
           (d) =>
-            !d.available &&
-            d.busyIn?.activityId !== activity.id &&
+            busyText(d, activity.id) &&
             activity.delegates.some((m) => m.delegateType === d.delegateType && m.delegateId === d.delegateId)
         )
       : [];
@@ -188,6 +178,8 @@ export function ActividadFormDialog({ open, activity, period, phases, onClose, o
     mutationFn: (v: FormValues) => {
       const common = {
         activityDate: v.activityDate,
+        // En el PUT, null borra la hora: se manda siempre lo que hay en el campo.
+        startTime: v.startTime || null,
         districtId: v.districtId!,
         placeName: v.placeName.trim(),
         address: v.address.trim() || null,
@@ -254,23 +246,42 @@ export function ActividadFormDialog({ open, activity, period, phases, onClose, o
               />
             )}
 
-            <Controller
-              name="activityDate"
-              control={control}
-              render={({ field }) => (
-                <TextField
-                  {...field}
-                  type="date"
-                  label="Fecha"
-                  fullWidth
-                  InputLabelProps={{ shrink: true }}
-                  inputProps={{ min: period?.startDate, max: period?.endDate }}
-                  error={!!errors.activityDate}
-                  helperText={errors.activityDate?.message ?? (period ? `Dentro del período: ${period.startDate} a ${period.endDate}` : undefined)}
-                  sx={{ "& input": { fontVariantNumeric: "tabular-nums" } }}
-                />
-              )}
-            />
+            <Stack direction={{ xs: "column", sm: "row" }} gap={2.25} alignItems="flex-start">
+              <Controller
+                name="activityDate"
+                control={control}
+                render={({ field }) => (
+                  <TextField
+                    {...field}
+                    type="date"
+                    label="Fecha"
+                    fullWidth
+                    InputLabelProps={{ shrink: true }}
+                    inputProps={{ min: period?.startDate, max: period?.endDate }}
+                    error={!!errors.activityDate}
+                    helperText={errors.activityDate?.message ?? (period ? `Dentro del período: ${period.startDate} a ${period.endDate}` : undefined)}
+                    sx={{ flex: 1.4, "& input": { fontVariantNumeric: "tabular-nums" } }}
+                  />
+                )}
+              />
+              <Controller
+                name="startTime"
+                control={control}
+                render={({ field }) => (
+                  <TextField
+                    {...field}
+                    type="time"
+                    label="Hora de inicio (opcional)"
+                    fullWidth
+                    InputLabelProps={{ shrink: true }}
+                    inputProps={{ step: 300 }}
+                    error={!!errors.startTime}
+                    helperText={errors.startTime?.message ?? "Ordena las actividades del día del delegado. Sin hora va al final."}
+                    sx={{ flex: 1, "& input": { fontVariantNumeric: "tabular-nums" } }}
+                  />
+                )}
+              />
+            </Stack>
 
             {needsElectionType && (
               <Controller
@@ -382,7 +393,10 @@ export function ActividadFormDialog({ open, activity, period, phases, onClose, o
                   disabledHint={!activityDate ? "Elige primero la fecha para ver quién está libre" : undefined}
                   label="Delegados temporales"
                   error={!!errors.temporaryDelegateIds}
-                  helperText={errors.temporaryDelegateIds?.message ?? `Del período, hasta ${MAX_DELEGATES}. Quien ya tiene otra actividad ese día aparece ocupado.`}
+                  helperText={
+                    errors.temporaryDelegateIds?.message ??
+                    `Del período, hasta ${MAX_DELEGATES}. Se puede elegir a quien ya tiene otra actividad ese día: las hará en orden de hora.`
+                  }
                 />
                 <DelegateMultiPicker
                   {...pickerFor("PERMANENT")}
@@ -392,26 +406,29 @@ export function ActividadFormDialog({ open, activity, period, phases, onClose, o
                   error={!!errors.userIds}
                   helperText={errors.userIds?.message ?? `Usuarios con rol DIGITADOR, hasta ${MAX_DELEGATES}.`}
                 />
-                {droppedNames.length > 0 && (
-                  <Typography variant="caption" component="div" sx={{ mt: 0.75, color: designTokens.status.warning.fg }}>
-                    {droppedNames.join(", ")} {droppedNames.length === 1 ? "quedó fuera: ya está ocupado" : "quedaron fuera: ya están ocupados"} en esa fecha.
-                  </Typography>
+                {selectedWithOthers.length > 0 && (
+                  <DayAgendaAlert
+                    intro={
+                      selectedWithOthers.length === 1
+                        ? "Este delegado ya tiene otra actividad ese día:"
+                        : "Estos delegados ya tienen otras actividades ese día:"
+                    }
+                    list={selectedWithOthers}
+                  />
                 )}
               </Stack>
             )}
 
-            {teamConflicts.length > 0 && (
-              <Alert severity="warning">
-                En la nueva fecha {teamConflicts.length === 1 ? "este delegado ya está ocupado" : "estos delegados ya están ocupados"}:
-                <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.25 }}>
-                  {teamConflicts.map((d) => (
-                    <li key={delegateKey(d)}>
-                      <strong>{d.fullName}</strong> — {busyText(d)?.replace("Ocupado en: ", "")}
-                    </li>
-                  ))}
-                </Box>
-                Quítalos de esa actividad o de esta antes de cambiar la fecha.
-              </Alert>
+            {teamOthers.length > 0 && activity && (
+              <DayAgendaAlert
+                intro={
+                  teamOthers.length === 1
+                    ? "En la nueva fecha este delegado ya tiene otra actividad:"
+                    : "En la nueva fecha estos delegados ya tienen otras actividades:"
+                }
+                list={teamOthers}
+                excludeActivityId={activity.id}
+              />
             )}
           </Stack>
         </DialogContent>
@@ -425,5 +442,30 @@ export function ActividadFormDialog({ open, activity, period, phases, onClose, o
         </DialogActions>
       </Box>
     </Dialog>
+  );
+}
+
+/** Aviso (no bloquea): el delegado hara sus actividades del dia en orden de hora. */
+function DayAgendaAlert({
+  intro,
+  list,
+  excludeActivityId,
+}: {
+  intro: string;
+  list: DelegateAvailabilityDto[];
+  excludeActivityId?: number;
+}) {
+  return (
+    <Alert severity="info">
+      {intro}
+      <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.25 }}>
+        {list.map((d) => (
+          <li key={delegateKey(d)}>
+            <strong>{d.fullName}</strong> — {busyText(d, excludeActivityId)?.replace("Ya tiene: ", "")}
+          </li>
+        ))}
+      </Box>
+      Las hará en orden de hora de inicio: cada una se le habilita al enviar el informe de la anterior.
+    </Alert>
   );
 }

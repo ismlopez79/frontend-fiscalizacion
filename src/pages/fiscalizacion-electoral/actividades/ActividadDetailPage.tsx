@@ -21,14 +21,14 @@ import { useToast } from "@/hooks/useToast";
 import { useAuth } from "@/hooks/useAuth";
 import { useActiveElectoralPeriod } from "@/hooks/useActiveElectoralPeriod";
 import { getApiErrorMessage } from "@/utils/apiError";
-import { formatDate, formatDateTime } from "@/utils/dateFormat";
+import { formatDateTime } from "@/utils/dateFormat";
 import { designTokens } from "@/theme/theme";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import type { ActivityDelegateDto, ActivityDelegateType, DelegateAvailabilityDto } from "@/types/fiscalizacionFases";
 import { ELECTION_TYPE_LABELS } from "@/types/fiscalizacionFases";
-import { ActivityStateChip, DelegateAvatar, districtLine, feRoutes } from "../fiscalizacionFasesUi";
+import { ActivityStateChip, DelegateAvatar, dateWithTime, districtLine, feRoutes } from "../fiscalizacionFasesUi";
 import { ActividadFormDialog } from "./ActividadFormDialog";
-import { DelegateSinglePicker, delegateKey, useDelegadosDisponibles } from "../components/DelegatePicker";
+import { DelegateSinglePicker, busyText, delegateKey, useDelegadosDisponibles } from "../components/DelegatePicker";
 
 /** Temporales y permanentes se muestran y se agregan por separado. */
 const DELEGATE_GROUPS: { type: ActivityDelegateType; title: string; short: string }[] = [
@@ -145,7 +145,7 @@ export function ActividadDetailPage() {
         back={backButton}
         title={activity.placeName}
         titleAdornment={<ActivityStateChip active={activity.active} />}
-        subtitle={`${activity.phaseName} · ${formatDate(activity.activityDate)}`}
+        subtitle={`${activity.phaseName} · ${dateWithTime(activity)}`}
         actions={
           canManage && (
             <>
@@ -185,7 +185,7 @@ export function ActividadDetailPage() {
           component="dl"
           sx={{ m: 0, display: "grid", gridTemplateColumns: "1fr", columnGap: 4, rowGap: 1.5, "@container (min-width: 640px)": { gridTemplateColumns: "1fr 1fr" } }}
         >
-          <DetailRow label="Fecha" value={formatDate(activity.activityDate)} numeric />
+          <DetailRow label="Fecha" value={dateWithTime(activity)} numeric />
           <DetailRow label="Fase" value={activity.phaseName} />
           <DetailRow label="Distrito" value={districtLine(activity)} />
           <DetailRow label="Departamento" value={activity.departmentName} />
@@ -377,12 +377,11 @@ function AddDelegateForm({
   const [selected, setSelected] = useState<DelegateAvailabilityDto | null>(null);
   const disponibilidad = useDelegadosDisponibles(periodId, activityDate);
 
-  // Los que ya estan en este equipo no se ofrecen (saldrian "ocupados" en esta misma actividad).
+  // Los que ya estan en este equipo no se ofrecen. Quien tiene otras actividades ese dia si:
+  // las trabaja en orden de hora (solo se avisa).
   const inTeam = new Set(current.map(delegateKey));
-  const options = (disponibilidad.data ?? []).filter(
-    (d) => d.delegateType === type && !inTeam.has(delegateKey(d)) && d.busyIn?.activityId !== activityId
-  );
-  const busyCount = options.filter((d) => !d.available).length;
+  const options = (disponibilidad.data ?? []).filter((d) => d.delegateType === type && !inTeam.has(delegateKey(d)));
+  const selectedBusy = selected ? busyText(selected, activityId) : null;
 
   const mutation = useMutation({
     mutationFn: (d: DelegateAvailabilityDto) =>
@@ -414,7 +413,7 @@ function AddDelegateForm({
         <DelegateSinglePicker
           key={type}
           placeholder={type === "TEMPORARY" ? "Busca un delegado temporal" : "Busca un DIGITADOR"}
-          options={options} loading={disponibilidad.isLoading} value={selected} onChange={setSelected} />
+          options={options} loading={disponibilidad.isLoading} value={selected} onChange={setSelected} excludeActivityId={activityId} />
         <Button
           variant="contained"
           startIcon={mutation.isPending ? <CircularProgress size={16} color="inherit" /> : <PersonAddAltOutlinedIcon />}
@@ -430,10 +429,9 @@ function AddDelegateForm({
           {getApiErrorMessage(disponibilidad.error, "No se pudo revisar quién está libre ese día.")}
         </Typography>
       ) : (
-        busyCount > 0 && (
-          <Typography variant="caption" component="div" sx={{ mt: 0.75 }}>
-            {busyCount === 1 ? "1 delegado está ocupado" : `${busyCount} delegados están ocupados`} ese día en otra actividad. Para traerlo aquí,
-            quítalo primero de aquella.
+        selectedBusy && (
+          <Typography variant="caption" component="div" sx={{ mt: 0.75, color: designTokens.status.warning.fg }}>
+            {selectedBusy}. Se puede agregar igual: hará sus actividades del día en orden de hora.
           </Typography>
         )
       )}

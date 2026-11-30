@@ -146,11 +146,15 @@ export function FotosActividad({
   /** true si el error fue que ya enviaron el informe (lo maneja la pantalla, sin toast). */
   const handleLocked = useCallback(
     (error: unknown) => {
+      // Cualquier 409 puede ser que la actividad quedo trabada: se recarga y la pantalla decide por locked.
+      if (error instanceof AxiosError && error.response?.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ["actividades", activityId], exact: true });
+      }
       if (getApiErrorCode(error) !== "FORM_ALREADY_SUBMITTED") return false;
       onFormLocked?.(getApiErrorMessage(error, "Este informe ya fue enviado."));
       return true;
     },
-    [onFormLocked]
+    [onFormLocked, queryClient, activityId]
   );
 
   const total = photos.length + pending.length;

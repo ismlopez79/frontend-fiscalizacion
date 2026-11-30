@@ -1,10 +1,13 @@
 import { useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useQueries, useQuery } from "@tanstack/react-query";
-import { Box, Button, ButtonBase, Collapse, Skeleton, Stack, TextField, Typography } from "@mui/material";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Box, Button, ButtonBase, CircularProgress, Collapse, IconButton, Skeleton, Stack, TextField, Tooltip, Typography } from "@mui/material";
+import RefreshIcon from "@mui/icons-material/RefreshRounded";
 import ChevronRightIcon from "@mui/icons-material/ChevronRightRounded";
 import EventBusyOutlinedIcon from "@mui/icons-material/EventBusyOutlined";
 import PlaceOutlinedIcon from "@mui/icons-material/PlaceOutlined";
+import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import ScheduleOutlinedIcon from "@mui/icons-material/ScheduleOutlined";
 import { activityApi, activityFormApi } from "@/api/fiscalizacionFasesApi";
 import { getApiErrorMessage } from "@/utils/apiError";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -15,25 +18,35 @@ import { EstadoActaChip } from "@/components/EstadoActaChip";
 import { designTokens } from "@/theme/theme";
 import { ELECTION_TYPE_LABELS } from "@/types/fiscalizacionFases";
 import type { ActivityDto, ActivityFormDto } from "@/types/fiscalizacionFases";
-import { ActivityStateChip, DelegateStack, districtLine, feRoutes, relativeDay } from "../fiscalizacionFasesUi";
+import { ActivityStateChip, DelegateStack, districtLine, feRoutes, relativeDay, shortTime } from "../fiscalizacionFasesUi";
 
 /**
  * Pantalla de inicio del delegado: sus actividades agrupadas por dia (sin
  * fecha: de hoy a 60 dias). Cada una abre el informe compartido del equipo.
+ * Dentro de cada dia van en el orden de trabajo que manda el backend (hora de
+ * inicio): las trabadas (locked) se ven con candado; se pueden abrir, pero el
+ * informe queda de solo lectura hasta enviar el de la anterior.
  */
 export function MisActividadesPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const notice = (location.state as { notice?: string } | null)?.notice;
   const [fecha, setFecha] = useState("");
 
   const query = useQuery({
     queryKey: ["actividades", "mias", fecha || null],
     queryFn: () => activityApi.getMias(fecha || undefined),
+    // El candado lo puede liberar un compañero al enviar la anterior: se pide de nuevo al
+    // volver a la pantalla o a la pestaña (ademas del boton Actualizar).
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
 
+  // Solo por fecha (sort estable): dentro del dia se respeta el orden de trabajo del backend.
   const activities = useMemo(
-    () => [...(query.data ?? [])].sort((a, b) => a.activityDate.localeCompare(b.activityDate) || a.placeName.localeCompare(b.placeName)),
+    () => [...(query.data ?? [])].sort((a, b) => a.activityDate.localeCompare(b.activityDate)),
     [query.data]
   );
 
@@ -75,6 +88,21 @@ export function MisActividadesPage() {
                 Ver próximas
               </Button>
             )}
+            <Tooltip title="Actualizar">
+              <span>
+                <IconButton
+                  size="small"
+                  aria-label="Actualizar"
+                  onClick={() => {
+                    void query.refetch();
+                    void queryClient.invalidateQueries({ queryKey: ["actividades"], predicate: (q) => q.queryKey[2] === "formulario" });
+                  }}
+                  disabled={query.isFetching}
+                >
+                  {query.isFetching && !query.isLoading ? <CircularProgress size={18} color="inherit" /> : <RefreshIcon fontSize="small" />}
+                </IconButton>
+              </span>
+            </Tooltip>
           </Stack>
         }
       />
@@ -139,8 +167,32 @@ function ActivityRow({
   formState?: { loading: boolean; form: ActivityFormDto | null };
   onOpen: () => void;
 }) {
+  const locked = a.active && a.locked;
+  const time = shortTime(a.startTime);
   let status;
   if (!a.active) status = <ActivityStateChip active={false} />;
+  else if (locked)
+    status = (
+      <Box
+        component="span"
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 0.5,
+          height: 24,
+          px: 1,
+          borderRadius: 999,
+          fontSize: "0.75rem",
+          fontWeight: 700,
+          color: designTokens.status.warning.fg,
+          bgcolor: designTokens.status.warning.bg,
+          flexShrink: 0,
+        }}
+      >
+        <LockOutlinedIcon sx={{ fontSize: 14 }} />
+        En espera
+      </Box>
+    );
   else if (!formState || formState.loading) status = <Skeleton variant="rounded" width={96} height={24} sx={{ borderRadius: 999 }} />;
   else if (formState.form) status = <EstadoActaChip estado={formState.form.status} />;
   else
@@ -166,6 +218,7 @@ function ActivityRow({
   return (
     <ButtonBase
       onClick={onOpen}
+      // Trabada: se abre igual; el informe se ve en solo lectura con el aviso.
       sx={{
         ...surfaceSx,
         display: "flex",
@@ -188,7 +241,13 @@ function ActivityRow({
     >
       <Stack spacing={0.75} sx={{ flex: 1, minWidth: 0 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1.5}>
-          <Typography variant="caption" sx={{ letterSpacing: "0.01em" }} noWrap>
+          <Typography variant="caption" sx={{ letterSpacing: "0.01em", fontVariantNumeric: "tabular-nums" }} noWrap>
+            {time && (
+              <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.25, mr: 0.75, color: "text.primary", fontWeight: 700 }}>
+                <ScheduleOutlinedIcon sx={{ fontSize: 14 }} />
+                {time}
+              </Box>
+            )}
             {a.phaseName}
             {a.electionType ? ` · ${ELECTION_TYPE_LABELS[a.electionType]}` : ""}
           </Typography>
@@ -203,6 +262,14 @@ function ActivityRow({
             {districtLine(a)} · {a.departmentName}
           </Typography>
         </Stack>
+        {locked && (
+          <Stack direction="row" alignItems="flex-start" gap={0.75} sx={{ color: designTokens.status.warning.fg }}>
+            <LockOutlinedIcon sx={{ fontSize: 16, mt: "2px", flexShrink: 0 }} />
+            <Typography variant="body2" sx={{ color: "inherit", fontWeight: 600 }}>
+              {a.lockedReason ?? "Primero envía el informe de tu actividad anterior de ese día; después se habilita esta."}
+            </Typography>
+          </Stack>
+        )}
         {a.notes && (
           <Typography variant="body2" sx={{ color: "text.primary", whiteSpace: "pre-line" }}>
             {a.notes}

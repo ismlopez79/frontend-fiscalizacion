@@ -30,6 +30,19 @@ export function districtLine(a: Pick<ActivityDto, "districtName" | "municipality
   return a.districtName === a.municipalityName ? a.districtName : `${a.districtName}, ${a.municipalityName}`;
 }
 
+/** "13:00:00" o "13:00" -> "13:00"; null si no tiene hora. */
+export function shortTime(t: string | null | undefined): string | null {
+  if (!t) return null;
+  const m = /^(\d{1,2}):(\d{2})/.exec(t);
+  return m ? `${m[1].padStart(2, "0")}:${m[2]}` : t;
+}
+
+/** "14/02/2027 · 13:00" (o solo la fecha si no tiene hora). */
+export function dateWithTime(a: Pick<ActivityDto, "activityDate" | "startTime">): string {
+  const time = shortTime(a.startTime);
+  return time ? `${formatDate(a.activityDate)} · ${time}` : formatDate(a.activityDate);
+}
+
 const dayFormatter = new Intl.DateTimeFormat("es-SV", { weekday: "long", day: "numeric", month: "long" });
 
 /** "Hoy", "Mañana" o "jueves 14 de febrero". */
@@ -178,7 +191,7 @@ export function ActivityFacts({
           "@container (min-width: 640px)": { gridTemplateColumns: "1fr 1fr" },
         }}
       >
-        <DetailRow label="Fecha" value={formatDate(activity.activityDate)} numeric />
+        <DetailRow label="Fecha" value={dateWithTime(activity)} numeric />
         <DetailRow label="Fase" value={activity.phaseName} />
         <DetailRow label="Lugar" value={activity.placeName} />
         <DetailRow label="Dirección" value={activity.address} />
